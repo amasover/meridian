@@ -41,6 +41,12 @@ RUN node -e "process.stdout.write(require('node:crypto').randomBytes(16).toStrin
     && grep -Eq '^[0-9a-f]{32}$' /etc/machine-id \
     && chmod 0444 /etc/machine-id
 
+# The base image's bundled npm (10.9.x) carries cross-spawn 7.0.6
+# (CVE-2026-137199). npm 11.21.3 ships no cross-spawn at all. npm stays in
+# the image: bin/docker-install-plugins.mjs installs MERIDIAN_PLUGINS with
+# it at every start.
+RUN npm install -g npm@11.21.3 --no-audit --no-fund
+
 USER claude
 WORKDIR /app
 
