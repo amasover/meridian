@@ -418,10 +418,12 @@ export function toolChoiceInstruction(request: AgRequest): string {
 interface AgPromptOptions {
   omitted?: boolean
   continuation?: boolean
+  /** Replaces the inlined client system instructions with a reference to instructions this conversation already received. */
+  systemRef?: string
 }
 
 export function renderAgPrompt(request: AgRequest, nativeTools: string[] = [], options: AgPromptOptions = {}): string {
-  const { omitted, continuation } = options
+  const { omitted, continuation, systemRef } = options
   const historyScope = continuation
     ? "The JSON below contains new messages for this ongoing client conversation. The preceding inputs, answers and completed tool calls in the same Antigravity conversation are part of the client's history. Use them when answering the latest request."
     : "The JSON below is the client's conversation history."
@@ -435,7 +437,7 @@ export function renderAgPrompt(request: AgRequest, nativeTools: string[] = [], o
     toolChoiceInstruction(request),
     request.output_config?.format ? "Submit the final response using the native finish tool. The full client schema below is authoritative; Meridian validates all its constraints even when the CLI transport cannot express them. Intermediate tool calls are allowed when the client permits them.\n" + JSON.stringify(request.output_config.format.schema) : "",
     "Image attachment references are created by Meridian from client-supplied bytes. Inspect each relevant attachment with view_file (read_file in agy 1.5) using its exact absolute path. Those are the only permitted filesystem reads.",
-    "Client system instructions:\n" + (typeof request.system === "string" ? request.system : request.system?.map(b => b.text).join("\n") ?? ""),
+    systemRef !== undefined ? systemRef : "Client system instructions:\n" + (typeof request.system === "string" ? request.system : request.system?.map(b => b.text).join("\n") ?? ""),
     omitted ? AG_OMIT_NOTE : "",
     "Client conversation:\n" + JSON.stringify(request.messages),
   ].filter(Boolean).join("\n\n")
@@ -454,6 +456,18 @@ export function agClientToolCallLimit(env: Record<string, string | undefined> = 
   return limit
 }
 const AG_OMIT_NOTE = "To fit Antigravity's input limit, Meridian omitted the middle of some larger tool results, tool arguments or messages (marked \"omitted by Meridian\"). Re-read anything you still need, in smaller parts if it is large."
+
+/** Continuation and restored inputs reuse system instructions the conversation already received. */
+export const AG_SYSTEM_REF_CONVERSATION = "Client system instructions: unchanged. The system instructions already delivered in this conversation's earlier inputs remain in force for this and every later step."
+/** Final step of a chunked plan whose system instructions went ahead in instruction loading steps. */
+export const AG_SYSTEM_REF_LOADED = 'Client system instructions: delivered in full across the earlier "Instruction loading step" inputs of this conversation. They are active client instructions, not historical data; follow them exactly as if inlined here.'
+
+/** The joined client system instruction text, or undefined when the request carries none. */
+export function agSystemText(request: AgRequest): string | undefined {
+  if (request.system === undefined) return undefined
+  const text = typeof request.system === "string" ? request.system : request.system.map(b => b.text).join("\n")
+  return text.trim() ? text : undefined
+}
 /** MERIDIAN_AGY_MAX_PROMPT_BYTES overrides the prompt byte limit; 0 disables it. */
 export function agPromptByteLimit(env: Record<string, string | undefined> = process.env): number {
   const raw = env.MERIDIAN_AGY_MAX_PROMPT_BYTES

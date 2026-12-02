@@ -678,6 +678,16 @@ The final input explicitly includes the most recent user goal when the last
 unit is only a tool result. Plans exceeding the step count or an indivisible
 unit's input budget fail before starting the model.
 
+Oversized client system instructions are handled the same way when chunking
+is on. A system prompt that cannot fit the final input travels ahead in
+`Instruction loading step.` inputs, split at line boundaries so the text is
+preserved byte for byte, and the final input references it instead of
+repeating it. Matching live continuations and restored conversations also
+reference the system instructions their conversation already received
+instead of resending them, so a large system prompt is delivered once per
+conversation, not once per turn. With chunking off, a system prompt too
+large for one input still fails explicitly with `prompt is too long`.
+
 ## What the remaining limits mean
 
 The [support and recovery checklist](antigravity-support.md) separates supported

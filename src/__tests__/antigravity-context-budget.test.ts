@@ -45,8 +45,8 @@ async function fixture(priming?: string, persist = false) {
   if (priming) runtime.childEnv.AGY_FIXTURE_CONTEXT_PRIMING = priming
   const backend = createAntigravityServer({ ...DEFAULT_PROXY_CONFIG, backend: "antigravity" }, runtime)
   cleanup.push(backend.closeBackend, () => rm(directory, { recursive: true, force: true }))
-  const send = (messages: AgMessage[]) => backend.app.fetch(new Request("http://local/v1/messages", {
-    method: "POST", body: JSON.stringify({ model: "fixture-model", tools, max_tokens: 128, messages }),
+  const send = (messages: AgMessage[], system?: string) => backend.app.fetch(new Request("http://local/v1/messages", {
+    method: "POST", body: JSON.stringify({ model: "fixture-model", tools, max_tokens: 128, messages, ...(system !== undefined ? { system } : {}) }),
   }))
   const steps = async (): Promise<{ pid: number; prompt: string }[]> =>
     (await readFile(path, "utf8")).trim().split("\n").map(line => JSON.parse(line))
@@ -190,6 +190,68 @@ describe("Antigravity context budgeting", () => {
     expect(runtime.restored).toBe(1)
     expect(await resultMessage(response)).toContain("estimated")
     await expect(steps()).rejects.toThrow("ENOENT")
+  })
+
+  it("loads oversized client system instructions in leading steps and keeps them out of the final input", async () => {
+    process.env.MERIDIAN_AGY_CHUNKED_HISTORY = "1"
+    const { send, steps } = await fixture()
+    const system = "SYSCANARY\n" + Array.from({ length: 2600 }, (_, i) => `Rule ${i}: ${"S".repeat(80)}`).join("\n")
+    const result = await send([text("SKIP_TOOLS CURRENT_TAIL")], system)
+    expect(result.status).toBe(200)
+    const frames = await steps()
+    expect(frames.length).toBeGreaterThan(2)
+    const lead = frames.slice(0, -1)
+    for (const frame of lead) {
+      expect(frame.prompt.startsWith("History loading step.") || frame.prompt.startsWith("Instruction loading step.")).toBe(true)
+      expect(Buffer.byteLength(frame.prompt)).toBeLessThanOrEqual(180000)
+      expect(estimateAgTextTokens(frame.prompt)).toBeLessThanOrEqual(52000)
+    }
+    expect(lead.some(frame => frame.prompt.startsWith("Instruction loading step."))).toBe(true)
+    const final = frames.at(-1)!.prompt
+    expect(final).toContain("CURRENT_TAIL")
+    expect(final).toContain("delivered in full across the earlier")
+    expect(final).not.toContain("SYSCANARY")
+  })
+
+  it("does not resend oversized client system instructions on a warm continuation", async () => {
+    process.env.MERIDIAN_AGY_CHUNKED_HISTORY = "1"
+    const { send, steps } = await fixture()
+    const system = "SYSCANARY " + "S".repeat(200000)
+    const cold = await send([text("SKIP_TOOLS CURRENT_TAIL")], system)
+    expect(cold.status).toBe(200)
+    const warm = await send([text("SKIP_TOOLS CURRENT_TAIL"), assistant("READY"), text("SKIP_TOOLS WARM_TAIL")], system)
+    expect(warm.status).toBe(200)
+    const frames = await steps()
+    expect(frames.at(-1)!.pid).toBe(frames.at(-2)!.pid)
+    expect(frames.at(-1)!.prompt).toContain("WARM_TAIL")
+    expect(frames.at(-1)!.prompt).toContain("remain in force")
+    expect(frames.at(-1)!.prompt).not.toContain("SYSCANARY")
+  })
+
+  it("restores a conversation without resending system instructions it already received", async () => {
+    const { send, steps, runtime } = await fixture(undefined, true)
+    const system = "SYSCANARY " + "S".repeat(200000)
+    const history = [text("SKIP_TOOLS completed"), assistant("READY")]
+    const native = runtime.nativeSessions!
+    const workspace = await mkdtemp(join(native.directory, "conversation-"))
+    native.save(parseAgRequest({ model: "fixture-model", tools, max_tokens: 128, messages: [...history, text("Next")], system }), history, {
+      conversationId: "22222222-2222-4222-8222-222222222222", workspace, count: history.length,
+    })
+    const response = await send([...history, text("SKIP_TOOLS NEW_TAIL")], system)
+    expect(response.status).toBe(200)
+    expect(runtime.restored).toBe(1)
+    const frames = await steps()
+    expect(frames).toHaveLength(1)
+    expect(frames[0]!.prompt).toContain("NEW_TAIL")
+    expect(frames[0]!.prompt).toContain("remain in force")
+    expect(frames[0]!.prompt).not.toContain("SYSCANARY")
+  })
+
+  it("still rejects an oversized system prompt when multi-step replay is off", async () => {
+    const { send } = await fixture()
+    const result = await send([text("SKIP_TOOLS CURRENT_TAIL")], "S".repeat(200000))
+    expect(result.status).toBe(400)
+    expect(await resultMessage(result)).toContain("prompt is too long")
   })
 })
 
